@@ -174,10 +174,19 @@ def estimate_line_boldness(
 def mark_bold_ocr_lines(
     lines: list[LineBlock],
     line_densities: Sequence[float | None],
+    line_x_ranges: Sequence[tuple[int, int]] | None = None,
     ratio_threshold_latin: float = 1.30,
     ratio_threshold_devanagari: float = 1.24,
 ) -> int:
-    """Mark bold lines by comparing per-line ink density to the page median."""
+    """Mark bold/mantra lines using relative ink density plus centering/shloka signals.
+
+    A line is marked bold if:
+      1. Its ink density is strongly above the page median (>= 1.24 Devanagari / >= 1.30 Latin), OR
+      2. Its ink density is moderately elevated (>= 1.13 Devanagari / >= 1.18 Latin) AND it is
+         either indented/centered inside the body margins OR is a verse line ending in । / ।। / ॥.
+    This catches slightly lighter scanned mantras (e.g. ratio ~1.18-1.23) without false-triggering
+    full-width prose lines that only contain 1-2 inline bold words.
+    """
     valid = [d for d, ln in zip(line_densities, lines) if d is not None and len(ln.text.strip()) >= 3]
     if len(valid) < 4:
         return 0
@@ -187,19 +196,61 @@ def mark_bold_ocr_lines(
     if median <= 0.03:
         return 0
 
+    # Estimate page body left/right margins if horizontal line boxes are provided
+    body_left: float | None = None
+    body_right: float | None = None
+    body_width: float = 0.0
+    if line_x_ranges and len(line_x_ranges) == len(lines):
+        xs_left = sorted(xr[0] for xr, ln in zip(line_x_ranges, lines) if len(ln.text.strip()) >= 12)
+        xs_right = sorted(xr[1] for xr, ln in zip(line_x_ranges, lines) if len(ln.text.strip()) >= 12)
+        if xs_left and xs_right:
+            body_left = float(xs_left[max(0, len(xs_left) // 5)])
+            body_right = float(xs_right[min(len(xs_right) - 1, int(len(xs_right) * 0.85))])
+            body_width = max(body_right - body_left, 1.0)
+
+    ratios: list[float] = [
+        (d / median) if d is not None else 0.0 for d in line_densities
+    ]
+
     bold_count = 0
-    for ln, density in zip(lines, line_densities):
+    for idx, (ln, density, ratio) in enumerate(zip(lines, line_densities, ratios)):
         if density is None:
             continue
         txt = ln.text.strip()
-        # Skip single-character / tiny punctuation lines
         non_ws = sum(1 for ch in txt if not ch.isspace())
         if non_ws < 3 or is_page_number_line(txt):
             continue
-        thresh = ratio_threshold_devanagari if ln.has_devanagari else ratio_threshold_latin
-        if density >= median * thresh:
+
+        strong_thresh = ratio_threshold_devanagari if ln.has_devanagari else ratio_threshold_latin
+        if ratio >= strong_thresh:
             ln.is_bold = True
             bold_count += 1
+            continue
+
+        # Secondary multi-signal check for slightly lighter bold mantras/shlokas
+        mod_thresh = 1.13 if ln.has_devanagari else 1.18
+        if ratio < mod_thresh:
+            continue
+
+        is_centered_or_indented = False
+        if body_left is not None and body_right is not None and line_x_ranges is not None and body_width > 50:
+            x0, x1 = line_x_ranges[idx]
+            left_pad = (x0 - body_left) / body_width
+            right_pad = (body_right - x1) / body_width
+            if left_pad >= 0.08 and right_pad >= 0.05:
+                is_centered_or_indented = True
+
+        ends_like_shloka = ln.has_devanagari and (
+            txt.endswith(("।", "।।", "॥", "||"))
+            and (is_centered_or_indented or len(txt) <= 75)
+        )
+        # Check if previous line already looked like a bold/centered line (2-line mantra pair)
+        prev_is_bold = idx > 0 and lines[idx - 1].is_bold
+
+        if is_centered_or_indented or (ends_like_shloka and prev_is_bold):
+            ln.is_bold = True
+            bold_count += 1
+
     return bold_count
 
 

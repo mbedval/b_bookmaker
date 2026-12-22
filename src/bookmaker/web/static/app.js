@@ -460,4 +460,142 @@
   });
 
   loadSystemStatus();
+
+  // ---- Mode Tabs & TXT -> Mobile EPUB ----
+  let epubSelectedFile = null;
+  let epubJobId = null;
+
+  function switchMode(mode) {
+    document.querySelectorAll(".mode-tab").forEach((t) => {
+      t.classList.toggle("active", t.dataset.mode === mode);
+    });
+    el("pdf-workflow").classList.toggle("hidden", mode !== "pdf");
+    el("epub-workflow").classList.toggle("hidden", mode !== "epub");
+    showBanner("");
+  }
+
+  document.querySelectorAll(".mode-tab").forEach((tab) => {
+    tab.addEventListener("click", () => switchMode(tab.dataset.mode));
+  });
+
+  const epubDrop = el("epub-dropzone");
+  const epubInput = el("epub-file-input");
+  el("epub-browse-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    epubInput.click();
+  });
+  epubDrop.addEventListener("click", () => epubInput.click());
+  epubDrop.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    epubDrop.classList.add("dragover");
+  });
+  epubDrop.addEventListener("dragleave", () => epubDrop.classList.remove("dragover"));
+  epubDrop.addEventListener("drop", (e) => {
+    e.preventDefault();
+    epubDrop.classList.remove("dragover");
+    const f = e.dataTransfer.files[0];
+    if (f) chooseEpubFile(f);
+  });
+  epubInput.addEventListener("change", () => {
+    if (epubInput.files[0]) chooseEpubFile(epubInput.files[0]);
+  });
+
+  function chooseEpubFile(file) {
+    epubSelectedFile = file;
+    epubJobId = null;
+    el("epub-selected-label").textContent = `Selected: ${file.name} (${formatSize(file.size)})`;
+    el("epub-local-path").value = "";
+    if (!el("epub-title").value.trim()) {
+      el("epub-title").value = file.name.replace(/\.txt$/i, "").replace(/_/g, " ");
+    }
+    showBanner("");
+  }
+
+  el("send-to-epub-btn").addEventListener("click", async () => {
+    if (!state.activeJobId) return;
+    // Save any inline edits before converting to EPUB
+    await fetch(`/api/jobs/${state.activeJobId}/output`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: el("draft-editor").value }),
+    });
+    epubSelectedFile = null;
+    epubJobId = state.activeJobId;
+    el("epub-local-path").value = "";
+    el("epub-selected-label").textContent = `Using current draft: ${el("editor-filename").textContent}`;
+    el("epub-title").value = el("editor-filename").textContent.replace(/_draft\.txt$|\.txt$/i, "").replace(/_/g, " ");
+    switchMode("epub");
+  });
+
+  el("epub-build-btn").addEventListener("click", async () => {
+    showBanner("");
+    const localPath = el("epub-local-path").value.trim();
+    if (!epubSelectedFile && !localPath && !epubJobId) {
+      showBanner("Please select a .txt file, enter a local path, or send a draft from Step 4.", "error");
+      return;
+    }
+
+    const btn = el("epub-build-btn");
+    btn.disabled = true;
+    btn.textContent = "Building Mobile EPUB…";
+
+    try {
+      const fd = new FormData();
+      if (epubJobId) {
+        fd.append("job_id", epubJobId);
+      } else if (epubSelectedFile) {
+        fd.append("file", epubSelectedFile);
+      } else {
+        fd.append("local_path", localPath);
+      }
+      fd.append("title", el("epub-title").value.trim());
+      fd.append("author", el("epub-author").value.trim() || "Unknown");
+      fd.append("max_chars", el("epub-max-chars").value || "2200");
+      fd.append("max_lines", el("epub-max-lines").value || "42");
+      fd.append("flow_pages", el("epub-flow").checked ? "true" : "false");
+      fd.append("include_page_numbers", el("epub-page-nums").checked ? "true" : "false");
+      fd.append("highlight_mantras", el("epub-mantras").checked ? "true" : "false");
+
+      const res = await fetch("/api/epub", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to build EPUB.");
+
+      el("epub-stat-src").textContent = data.source_page_count;
+      el("epub-stat-out").textContent = data.epub_page_count;
+      el("epub-stat-split").textContent = data.split_source_pages;
+      el("epub-stat-lang").textContent = data.language;
+
+      const wb = el("epub-warnings");
+      if (data.warnings && data.warnings.length) {
+        wb.innerHTML = data.warnings.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join("");
+        wb.classList.remove("hidden");
+      } else {
+        wb.classList.add("hidden");
+      }
+
+      el("epub-download-link").href = `/api/epub/${data.epub_id}/download`;
+      el("epub-download-link").setAttribute("download", data.epub_name);
+      el("epub-map-link").href = `/api/epub/${data.epub_id}/map`;
+      el("epub-map-link").setAttribute("download", data.map_name);
+
+      el("epub-map-body").innerHTML = (data.mappings || [])
+        .map(
+          (m) => `
+          <tr>
+            <td>Page ${m.source_page}</td>
+            <td><strong>${escapeHtml(m.epub_label)}</strong></td>
+            <td>${m.source_chars}</td>
+            <td>${escapeHtml(m.status)}</td>
+          </tr>`
+        )
+        .join("");
+
+      el("epub-result").classList.remove("hidden");
+    } catch (err) {
+      showBanner(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Build Mobile EPUB & Mapping Log";
+    }
+  });
 })();

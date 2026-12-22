@@ -24,6 +24,16 @@
   </header>
 
   <main class="container">
+    <!-- Mode Tabs -->
+    <div class="mode-tabs" role="tablist" aria-label="Tool modes">
+      <button type="button" class="mode-tab active" data-mode="pdf">PDF → Draft TXT</button>
+      <button type="button" class="mode-tab" data-mode="epub">TXT → Mobile EPUB</button>
+    </div>
+
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <!-- PDF WORKFLOW -->
+    <div id="pdf-workflow">
     <!-- Step indicator -->
     <nav class="stepper" aria-label="Workflow steps">
       <div class="step active" data-step="1"><span class="step-num">1</span> Select PDF</div>
@@ -34,8 +44,6 @@
       <div class="step-line"></div>
       <div class="step" data-step="4"><span class="step-num">4</span> Review Draft</div>
     </nav>
-
-    <div id="banner" class="banner hidden" role="alert"></div>
 
     <!-- STEP 1: Select & Analyze PDF -->
     <section id="step-1" class="card">
@@ -51,10 +59,10 @@
         <div id="selected-file-label" class="drop-sub">Supports digital text PDFs, scanned image PDFs, and hybrid books</div>
       </div>
 
-      <div class="divider"><span>OR USE A LOCAL FILE PATH (FAST FOR LARGE BOOKS)</span></div>
+      <div class="divider"><span>OR USE A LOCAL PDF FILE OR IMAGE FOLDER PATH</span></div>
 
       <div class="inline-field">
-        <input id="local-path-input" type="text" placeholder="e.g. D:\Books\BhagavadGita_Scan.pdf" />
+        <input id="local-path-input" type="text" placeholder="e.g. D:\Books\BhagavadGita.pdf  or  D:\Books\ScannedPages\" />
         <label class="checkbox-inline" title="When no direct text is found, run a quick low-DPI OCR probe on 1–2 pages to detect language">
           <input id="probe-ocr-check" type="checkbox" checked />
           Quick OCR probe
@@ -258,11 +266,86 @@
         <div class="btn-group">
           <span id="editor-stats" class="dim-small"></span>
           <button id="save-edits-btn" class="btn btn-secondary">Save Edits</button>
+          <button id="send-to-epub-btn" class="btn btn-secondary">→ Mobile EPUB</button>
           <a id="download-link" class="btn btn-primary" href="#" download>Download .txt</a>
         </div>
       </div>
 
       <textarea id="draft-editor" class="draft-editor" spellcheck="false" placeholder="Extracted text will appear here…"></textarea>
+    </section>
+    </div>
+
+    <!-- STANDALONE TXT → MOBILE EPUB WORKFLOW -->
+    <section id="epub-workflow" class="card hidden">
+      <div class="card-head">
+        <h2>Convert Text File to Mobile EPUB</h2>
+        <p>Smartly paginates text for phone screens with page numbers, mantra styling, and a Source → EPUB page mapping log (e.g. <code>Page 1 → epub.p1-2</code>).</p>
+      </div>
+
+      <div id="epub-dropzone" class="dropzone" tabindex="0">
+        <input id="epub-file-input" type="file" accept=".txt,text/plain" hidden />
+        <div class="drop-icon">📱</div>
+        <div class="drop-title">Drop your <code>.txt</code> book file here, or <button type="button" id="epub-browse-btn" class="link-btn">browse files</button></div>
+        <div id="epub-selected-label" class="drop-sub">Works with b_bookmaker drafts or any UTF-8 text file</div>
+      </div>
+
+      <div class="divider"><span>OR USE A LOCAL .TXT FILE OR FOLDER PATH (MERGES ALL .TXT FILES)</span></div>
+      <div class="inline-field">
+        <input id="epub-local-path" type="text" placeholder="e.g. D:\archieveorg\Mantra-Mahayoga_draft.txt  or  D:\archieveorg\drafts\" />
+      </div>
+
+      <div class="config-grid">
+        <div class="field-group">
+          <label for="epub-title">Book Title</label>
+          <input id="epub-title" type="text" placeholder="Auto-filled from filename" />
+        </div>
+        <div class="field-group">
+          <label for="epub-author">Author</label>
+          <input id="epub-author" type="text" value="Unknown" />
+        </div>
+        <div class="field-group">
+          <label for="epub-max-chars">Max Characters / Mobile Page</label>
+          <input id="epub-max-chars" type="number" min="300" max="6000" value="2200" />
+        </div>
+        <div class="field-group">
+          <label for="epub-max-lines">Max Lines / Mobile Page</label>
+          <input id="epub-max-lines" type="number" min="10" max="100" value="42" />
+        </div>
+        <div class="field-group full options-row">
+          <label class="checkbox-inline"><input id="epub-flow" type="checkbox" checked /> Flow consecutive pages to fill each screen</label>
+          <label class="checkbox-inline"><input id="epub-page-nums" type="checkbox" checked /> Show EPUB page number footer</label>
+          <label class="checkbox-inline"><input id="epub-mantras" type="checkbox" checked /> Style isolated bold mantra blocks</label>
+        </div>
+      </div>
+
+      <div class="card-actions">
+        <button id="epub-build-btn" class="btn btn-primary btn-lg">Build Mobile EPUB &amp; Mapping Log</button>
+      </div>
+
+      <div id="epub-result" class="hidden" style="margin-top: 22px;">
+        <div class="metrics-grid">
+          <div class="metric-box"><div class="metric-label">Source Pages</div><div id="epub-stat-src" class="metric-val">—</div></div>
+          <div class="metric-box"><div class="metric-label">EPUB Pages</div><div id="epub-stat-out" class="metric-val">—</div></div>
+          <div class="metric-box"><div class="metric-label">Split Pages</div><div id="epub-stat-split" class="metric-val">—</div></div>
+          <div class="metric-box"><div class="metric-label">Language</div><div id="epub-stat-lang" class="metric-val">—</div></div>
+        </div>
+
+        <div id="epub-warnings" class="warnings-box hidden"></div>
+
+        <div class="card-actions" style="justify-content: flex-start; margin-top: 14px;">
+          <a id="epub-download-link" class="btn btn-primary" href="#" download>Download .epub</a>
+          <a id="epub-map-link" class="btn btn-secondary" href="#" download>Download Page Map Log</a>
+        </div>
+
+        <div class="table-wrap" style="margin-top: 14px;">
+          <table>
+            <thead>
+              <tr><th>Source Page</th><th>EPUB Pages</th><th>Chars</th><th>Status</th></tr>
+            </thead>
+            <tbody id="epub-map-body"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- OCR setup panel (shown only when helpful) -->

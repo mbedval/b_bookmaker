@@ -27,6 +27,12 @@ from rich.table import Table
 
 from . import __version__
 from .analyzer import analyze_pdf, suggest_default_output_path
+from .epub_builder import (
+    EpubBuildOptions,
+    build_epub_from_text,
+    build_epub_from_text_files,
+    list_text_files,
+)
 from .extractor import extract_pdf_to_text
 from .languages import (
     LANGUAGE_PROFILES,
@@ -125,7 +131,9 @@ def _render_analysis(analysis) -> None:
 
 @app.command()
 def analyze(
-    pdf_path: Path = typer.Argument(..., exists=True, readable=True, help="Path to the PDF file."),
+    pdf_path: Path = typer.Argument(
+        ..., exists=True, readable=True, help="Path to a PDF file or a folder of page images."
+    ),
     samples: int = typer.Option(5, "--samples", "-s", min=1, max=15, help="Pages to sample."),
     no_ocr_probe: bool = typer.Option(
         False, "--no-ocr-probe", help="Skip quick OCR probe on scanned PDFs."
@@ -161,7 +169,9 @@ def analyze(
 
 @app.command()
 def extract(
-    pdf_path: Path = typer.Argument(..., exists=True, readable=True, help="Path to the PDF file."),
+    pdf_path: Path = typer.Argument(
+        ..., exists=True, readable=True, help="Path to a PDF file or a folder of page images."
+    ),
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Output .txt draft path."),
     lang: Optional[str] = typer.Option(
         None,
@@ -538,6 +548,440 @@ def serve(
         )
     )
     uvicorn.run("bookmaker.web.app:app", host=host, port=port, reload=reload)
+
+
+@app.command("to-epub")
+def to_epub(
+    txt_path: Path = typer.Argument(
+        ..., exists=True, readable=True, help="Path to a .txt file or a folder of .txt files to merge."
+    ),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Output .epub path."),
+    map_log: Optional[Path] = typer.Option(None, "--map-log", help="Output page-mapping log path (.txt)."),
+    title: Optional[str] = typer.Option(None, "--title", "-t", help="Book title."),
+    author: str = typer.Option("Unknown", "--author", "-a", help="Book author."),
+    lang: Optional[str] = typer.Option(None, "--lang", "-l", help="Language (auto-detected if omitted)."),
+    max_chars: int = typer.Option(2200, "--max-chars", min=300, max=6000, help="Max characters per mobile EPUB page."),
+    max_lines: int = typer.Option(42, "--max-lines", min=10, max=100, help="Max visual mobile lines per EPUB page."),
+    flow: bool = typer.Option(
+        True,
+        "--flow/--no-flow",
+        help="Flow consecutive source pages to fill each EPUB page tightly (use --no-flow to force breaks between source pages).",
+    ),
+    no_page_numbers: bool = typer.Option(False, "--no-page-numbers", help="Hide EPUB page number footer."),
+    no_mantras: bool = typer.Option(False, "--no-mantras", help="Disable special styling for isolated mantra blocks."),
+) -> None:
+    """Convert a .txt file (or merge all .txt files in a folder) into a mobile-friendly EPUB 3."""
+    if txt_path.is_dir():
+        txt_files = list_text_files(txt_path)
+        if not txt_files:
+            console.print(f"[red]No .txt files found in folder: {txt_path}[/red]")
+            raise typer.Exit(code=1)
+        default_title = txt_path.name.replace("_", " ").strip()
+        default_out = output or txt_path.with_name(f"{txt_path.name}.epub")
+        console.print(
+            f"[cyan]Merging {len(txt_files)} .txt file(s) from folder:[/cyan] "
+            + ", ".join(p.name for p in txt_files[:8])
+            + (f" (+{len(txt_files) - 8} more)" if len(txt_files) > 8 else "")
+        )
+    else:
+        txt_files = [txt_path]
+        default_title = txt_path.stem.replace("_", " ").strip()
+        default_out = output or txt_path.with_suffix(".epub")
+
+    options = EpubBuildOptions(
+        txt_path=str(txt_files[0]),
+        output_path=str(default_out),
+        map_log_path=str(map_log) if map_log else None,
+        title=(title or "").strip() or default_title,
+        author=author,
+        language=lang,
+        max_chars_per_page=max_chars,
+        max_lines_per_page=max_lines,
+        flow_pages=flow,
+        include_page_number_footer=not no_page_numbers,
+        highlight_mantras=not no_mantras,
+    )
+
+    try:
+        with console.status("[cyan]Paginating text and building mobile EPUB...[/cyan]"):
+            result = build_epub_from_text_files(txt_files, options)
+    except Exception as exc:
+        console.print(f"[red]EPUB conversion failed:[/red] {exc}")
+        raise typer.Exit(code=1)
+
+    summary_table = Table(title="Mobile EPUB Created", show_header=False, border_style="green")
+    summary_table.add_column("Field", style="bold green")
+    summary_table.add_column("Value")
+    summary_table.add_row("Title", result.title)
+    summary_table.add_row("Author", result.author)
+    summary_table.add_row("Language", result.language)
+    if len(txt_files) > 1:
+        summary_table.add_row("Merged TXT Files", f"{len(txt_files)} file(s)")
+    summary_table.add_row("EPUB File", result.epub_path)
+    summary_table.add_row("Page Map Log", result.map_log_path)
+    summary_table.add_row("Source → EPUB Pages", f"{result.source_page_count} → {result.epub_page_count}")
+    summary_table.add_row("Split Source Pages", str(result.split_source_pages))
+    console.print(summary_table)
+
+    # Preview mapping table
+    map_table = Table(title="Page Mapping Preview", border_style="cyan")
+    map_table.add_column("Source Page", justify="right")
+    map_table.add_column("EPUB Pages", style="bold cyan")
+    map_table.add_column("Chars", justify="right")
+    map_table.add_column("Status")
+    preview = result.mappings[:25]
+    for m in preview:
+        status_style = f"[yellow]{m.status}[/yellow]" if m.epub_end > m.epub_start else m.status
+        map_table.add_row(f"Page {m.source_page}", m.epub_label, str(m.source_chars), status_style)
+    console.print(map_table)
+    if len(result.mappings) > len(preview):
+        console.print(
+            f"[dim]...showing first {len(preview)} of {len(result.mappings)} mappings. "
+            f"Full log saved to {result.map_log_path}[/dim]"
+        )
+    for w in result.warnings:
+        console.print(f"[yellow]⚠ {w}[/yellow]")
+
+
+@app.command("e2c")
+def e2c(
+    pdf_path: Path = typer.Argument(
+        ..., exists=True, readable=True, help="Path to a PDF file or a folder of page images."
+    ),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Output .epub path."),
+    map_log: Optional[Path] = typer.Option(None, "--map-log", help="Output page-mapping log path (.txt)."),
+    txt_dir: Optional[Path] = typer.Option(
+        None, "--txt-dir", help="Directory for intermediate draft .txt file(s) (defaults beside PDF)."
+    ),
+    lang: Optional[str] = typer.Option(
+        None, "--lang", "-l", help="Language code(s), e.g. eng, hin, san, san_iast, or san+eng."
+    ),
+    pages: Optional[str] = typer.Option(
+        None, "--pages", "-p", help="Single page (e.g. -p 4) or page range (e.g. -p 4-10)."
+    ),
+    start_page: Optional[int] = typer.Option(None, "--start", min=1, help="First page (1-indexed)."),
+    end_page: Optional[int] = typer.Option(None, "--end", min=1, help="Last page (1-indexed)."),
+    mode: Optional[ExtractionMode] = typer.Option(
+        None, "--mode", "-m", case_sensitive=False, help="auto, direct, or ocr."
+    ),
+    backend: OCRBackendType = typer.Option(
+        OCRBackendType.AUTO, "--backend", "-b", case_sensitive=False, help="OCR engine: auto, tesseract, easyocr."
+    ),
+    dpi: int = typer.Option(300, "--dpi", min=120, max=600, help="Render DPI for OCR pages."),
+    header: Optional[bool] = typer.Option(
+        None,
+        "--header/--no-header",
+        help="Include metadata header and running page headers/footers/page numbers (default: n).",
+    ),
+    highlight_bold: bool = typer.Option(
+        True, "--highlight-bold/--no-highlight-bold", help="Add blank lines around bold text / mantras."
+    ),
+    no_preprocess: bool = typer.Option(False, "--no-preprocess", help="Disable image preprocessing for OCR."),
+    chunk_pages: int = typer.Option(
+        0,
+        "--chunk-pages",
+        min=0,
+        help="Optional max PDF pages per intermediate .txt chunk file (0 = auto by char limit).",
+    ),
+    max_txt_chars: int = typer.Option(
+        40000,
+        "--max-txt-chars",
+        min=500,
+        help="Roll over to a new .txt file when an extracted chunk reaches this many characters.",
+    ),
+    title: Optional[str] = typer.Option(None, "--title", "-t", help="EPUB book title."),
+    author: str = typer.Option("Unknown", "--author", "-a", help="EPUB book author."),
+    max_chars: int = typer.Option(2200, "--max-chars", min=300, max=6000, help="Max characters per EPUB page."),
+    max_lines: int = typer.Option(42, "--max-lines", min=10, max=100, help="Max visual lines per EPUB page."),
+    flow: bool = typer.Option(
+        True,
+        "--flow/--no-flow",
+        help="Flow consecutive source pages to fill each EPUB page tightly.",
+    ),
+    no_page_numbers: bool = typer.Option(False, "--no-page-numbers", help="Hide EPUB page number footer."),
+    no_mantras: bool = typer.Option(False, "--no-mantras", help="Disable special styling for mantra blocks."),
+    interactive: str = typer.Option(
+        "y", "--interactive", "-i", help="Prompt for confirmation (y/n). Use '-i n' for defaults with no prompts."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip interactive confirmation prompts (same as -i n)."),
+) -> None:
+    """Pipeline: Extract PDF to one or more .txt files (tracked as an array), then build a mobile EPUB 3."""
+    with console.status("[cyan]Analyzing PDF (sampling pages & detecting language)...[/cyan]"):
+        analysis = analyze_pdf(
+            pdf_path,
+            probe_ocr_if_scanned=(mode != ExtractionMode.DIRECT),
+            backend_preference=backend,
+        )
+
+    if analysis.total_pages == 0:
+        console.print("[red]Error: PDF has no pages.[/red]")
+        raise typer.Exit(code=1)
+
+    _render_analysis(analysis)
+
+    try:
+        prompt_user = (not yes) and _parse_interactive_flag(interactive)
+    except ValueError as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    if pages is not None and (start_page is not None or end_page is not None):
+        console.print("[red]Error: Use either -p/--pages OR --start/--end, not both.[/red]")
+        raise typer.Exit(code=1)
+
+    selected_langs = normalize_languages([lang]) if lang else list(analysis.detected_languages)
+    selected_mode = mode if mode is not None else analysis.recommended_mode
+
+    if pages is not None:
+        try:
+            sel_start, sel_end = parse_page_range(pages, analysis.total_pages)
+        except ValueError as exc:
+            console.print(f"[red]Error: {exc}[/red]")
+            raise typer.Exit(code=1)
+    else:
+        sel_start = start_page if start_page is not None else 1
+        sel_end = end_page if end_page is not None else analysis.total_pages
+        sel_end = min(sel_end, analysis.total_pages)
+
+    src_base = pdf_path.name if pdf_path.is_dir() else pdf_path.stem
+    if prompt_user:
+        console.print("\n[bold]Confirm e2c Pipeline Settings (Source → TXT[] → EPUB)[/bold]")
+        while True:
+            lang_input = Prompt.ask("Language(s)", default="+".join(selected_langs))
+            try:
+                selected_langs = normalize_languages([lang_input])
+                break
+            except ValueError as exc:
+                console.print(f"[red]{exc}[/red]")
+
+        while True:
+            sel_start = IntPrompt.ask("Start page", default=sel_start)
+            if 1 <= sel_start <= analysis.total_pages:
+                break
+            console.print(f"[red]Start page must be between 1 and {analysis.total_pages}.[/red]")
+
+        while True:
+            sel_end = IntPrompt.ask("End page", default=max(sel_start, sel_end))
+            if sel_start <= sel_end <= analysis.total_pages:
+                break
+            console.print(f"[red]End page must be between {sel_start} and {analysis.total_pages}.[/red]")
+
+        mode_str = Prompt.ask("Extraction mode", choices=["auto", "direct", "ocr"], default=selected_mode.value)
+        selected_mode = ExtractionMode(mode_str)
+        include_header = (
+            Confirm.ask("header (include metadata header, page headers/footers & page numbers)?", default=False)
+            if header is None
+            else header
+        )
+        default_epub = output or (
+            pdf_path.with_name(f"{src_base}.epub")
+            if sel_start == 1 and sel_end == analysis.total_pages
+            else pdf_path.with_name(f"{src_base}_p{sel_start}-{sel_end}.epub")
+        )
+        epub_output_path = Path(Prompt.ask("Output .epub path", default=str(default_epub)))
+        if not Confirm.ask(
+            f"Run e2c for pages [bold]{sel_start}-{sel_end}[/bold], lang=[bold]{'+'.join(selected_langs)}[/bold], "
+            f"mode=[bold]{selected_mode.value}[/bold], header=[bold]{'y' if include_header else 'n'}[/bold]?",
+            default=True,
+        ):
+            console.print("[yellow]Aborted by user.[/yellow]")
+            raise typer.Exit(code=0)
+    else:
+        include_header = False if header is None else header
+        epub_output_path = output or (
+            pdf_path.with_name(f"{src_base}.epub")
+            if sel_start == 1 and sel_end == analysis.total_pages
+            else pdf_path.with_name(f"{src_base}_p{sel_start}-{sel_end}.epub")
+        )
+
+    ocr_status = get_system_ocr_status()
+    if selected_mode == ExtractionMode.OCR and not ocr_status["any_ocr_available"]:
+        console.print("[red]Cannot run OCR mode: no OCR engine is installed.[/red]")
+        raise typer.Exit(code=1)
+
+    # Step 1: Extract PDF into an array of draft .txt files (auto-rolling over when chunk exceeds size limit)
+    target_txt_dir = (txt_dir or pdf_path.parent).expanduser().resolve()
+    target_txt_dir.mkdir(parents=True, exist_ok=True)
+    txt_files: list[Path] = []
+    total_pages_in_range = sel_end - sel_start + 1
+    total_words = 0
+    total_chars = 0
+    direct_total = 0
+    ocr_total = 0
+    error_total = 0
+
+    cancel_event = threading.Event()
+    prev_sigint = signal.getsignal(signal.SIGINT)
+
+    def _handle_sigint(sig, frame):
+        if not cancel_event.is_set():
+            cancel_event.set()
+            console.print("\n[yellow]Cancelling after current page...[/yellow]")
+        else:
+            sys.exit(130)
+
+    signal.signal(signal.SIGINT, _handle_sigint)
+
+    console.print(f"\n[bold cyan]Step 1/2:[/bold cyan] Extracting pages {sel_start}-{sel_end} into draft TXT array...")
+    chunk_start = sel_start
+    chunk_index = 1
+    completed_overall = 0
+
+    try:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[bold blue]{task.description}"),
+            BarColumn(bar_width=32),
+            MofNCompleteColumn(),
+            TextColumn("[progress.percentage]{task.percentage:>5.1f}%"),
+            TimeElapsedColumn(),
+            TextColumn("ETA"),
+            TimeRemainingColumn(),
+            TextColumn("{task.fields[details]}"),
+            console=console,
+        ) as progress:
+            task_id = progress.add_task(
+                f"e2c p.{sel_start}-{sel_end}",
+                total=total_pages_in_range,
+                details="[dim]starting...[/dim]",
+            )
+
+            while chunk_start <= sel_end and not cancel_event.is_set():
+                # First compute tentative chunk end
+                if chunk_pages > 0:
+                    tentative_end = min(sel_end, chunk_start + chunk_pages - 1)
+                else:
+                    tentative_end = sel_end
+
+                # Build unique chunk file path
+                if chunk_index == 1 and tentative_end == sel_end and chunk_pages == 0:
+                    chunk_path = target_txt_dir / f"{src_base}_p{chunk_start}-{tentative_end}_draft.txt"
+                else:
+                    chunk_path = target_txt_dir / f"{src_base}_part{chunk_index:02d}_p{chunk_start}-{tentative_end}_draft.txt"
+
+                # Extract one page at a time or chunk range so dynamic max_txt_chars rollover is exact
+                chunk_chars = 0
+                actual_end = chunk_start
+                page_cursor = chunk_start
+                first_in_chunk = True
+
+                while page_cursor <= tentative_end and not cancel_event.is_set():
+                    opts = ExtractionOptions(
+                        pdf_path=str(pdf_path),
+                        output_path=str(chunk_path),
+                        languages=selected_langs,
+                        start_page=page_cursor,
+                        end_page=page_cursor,
+                        mode=selected_mode,
+                        backend=backend,
+                        dpi=dpi,
+                        include_page_markers=True,
+                        include_header=(include_header and first_in_chunk),
+                        strip_headers_footers=not include_header,
+                        highlight_bold=highlight_bold,
+                        append=(not first_in_chunk),
+                        preprocess_images=not no_preprocess,
+                    )
+                    summary = extract_pdf_to_text(opts, cancel_event=cancel_event)
+                    first_in_chunk = False
+                    actual_end = page_cursor
+                    chunk_chars += summary.total_chars
+                    total_chars += summary.total_chars
+                    total_words += summary.total_words
+                    direct_total += summary.direct_pages
+                    ocr_total += summary.ocr_pages
+                    error_total += summary.error_pages
+                    completed_overall += summary.completed_pages
+
+                    progress.update(
+                        task_id,
+                        completed=completed_overall,
+                        details=(
+                            f"[dim]p.{page_cursor} | {total_words:,} words | "
+                            f"txt_chunks:{len(txt_files) + 1}[/dim]"
+                        ),
+                    )
+                    page_cursor += 1
+                    # Roll over to a new .txt file once chunk hits max_txt_chars
+                    if page_cursor <= tentative_end and chunk_chars >= max_txt_chars:
+                        break
+
+                # Rename chunk filename cleanly if it rolled over early
+                if actual_end != tentative_end or chunk_index > 1:
+                    final_chunk_path = (
+                        target_txt_dir
+                        / f"{src_base}_part{chunk_index:02d}_p{chunk_start}-{actual_end}_draft.txt"
+                    )
+                    if chunk_path != final_chunk_path and chunk_path.exists():
+                        if final_chunk_path.exists():
+                            final_chunk_path.unlink()
+                        chunk_path.rename(final_chunk_path)
+                        chunk_path = final_chunk_path
+
+                if chunk_path.exists():
+                    txt_files.append(chunk_path)
+
+                chunk_start = actual_end + 1
+                chunk_index += 1
+    finally:
+        signal.signal(signal.SIGINT, prev_sigint)
+
+    if not txt_files:
+        console.print("[red]No text files were generated; aborting EPUB conversion.[/red]")
+        raise typer.Exit(code=1)
+
+    if cancel_event.is_set():
+        console.print(
+            f"[yellow]Extraction cancelled — {len(txt_files)} partial .txt file(s) saved.[/yellow]"
+        )
+        raise typer.Exit(code=130)
+
+    # Step 2: Convert remembered TXT array directly into one mobile EPUB 3 + mapping log
+    console.print(
+        f"\n[bold cyan]Step 2/2:[/bold cyan] Converting {len(txt_files)} tracked .txt file(s) to mobile EPUB..."
+    )
+    epub_opts = EpubBuildOptions(
+        txt_path=str(txt_files[0]),
+        output_path=str(epub_output_path),
+        map_log_path=str(map_log) if map_log else None,
+        title=(title or "").strip() or src_base.replace("_", " ").strip(),
+        author=author,
+        language=selected_langs[0] if selected_langs else None,
+        max_chars_per_page=max_chars,
+        max_lines_per_page=max_lines,
+        flow_pages=flow,
+        include_page_number_footer=not no_page_numbers,
+        highlight_mantras=not no_mantras,
+    )
+    result = build_epub_from_text_files(txt_files, epub_opts)
+
+    summary_table = Table(title="e2c Pipeline Complete", show_header=False, border_style="green")
+    summary_table.add_column("Field", style="bold green")
+    summary_table.add_column("Value")
+    summary_table.add_row("Source PDF", f"{pdf_path} (p.{sel_start}-{sel_end})")
+    summary_table.add_row("TXT Files Array", f"{len(txt_files)} file(s): " + ", ".join(p.name for p in txt_files))
+    summary_table.add_row("Direct / OCR / Errors", f"{direct_total} / {ocr_total} / {error_total}")
+    summary_table.add_row("Total Words / Chars", f"{total_words:,} / {total_chars:,}")
+    summary_table.add_row("EPUB File", result.epub_path)
+    summary_table.add_row("Page Map Log", result.map_log_path)
+    summary_table.add_row("Source → EPUB Pages", f"{result.source_page_count} → {result.epub_page_count}")
+    console.print(summary_table)
+
+    map_table = Table(title="Page Mapping Preview", border_style="cyan")
+    map_table.add_column("Source Page", justify="right")
+    map_table.add_column("EPUB Pages", style="bold cyan")
+    map_table.add_column("Chars", justify="right")
+    map_table.add_column("Status")
+    preview = result.mappings[:25]
+    for m in preview:
+        status_style = f"[yellow]{m.status}[/yellow]" if m.epub_end > m.epub_start else m.status
+        map_table.add_row(f"Page {m.source_page}", m.epub_label, str(m.source_chars), status_style)
+    console.print(map_table)
+    if len(result.mappings) > len(preview):
+        console.print(
+            f"[dim]...showing first {len(preview)} of {len(result.mappings)} mappings. "
+            f"Full log saved to {result.map_log_path}[/dim]"
+        )
 
 
 @app.command()

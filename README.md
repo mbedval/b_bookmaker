@@ -83,11 +83,47 @@ Non-interactive range extraction:
 .venv\Scripts\bookmaker extract path\to\book.pdf --lang san+eng --start 1 --end 25 --output gita_ch1.txt --yes
 ```
 
-Inspect a PDF without extracting:
+Inspect a PDF or folder of page images without extracting:
 
 ```powershell
 .venv\Scripts\bookmaker analyze path\to\book.pdf
+.venv\Scripts\bookmaker analyze path\to\scanned_pages_folder
 ```
+
+Extract directly from a **folder of scanned page images** (`.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`, `.bmp`, `.webp` — naturally sorted so `page_2.jpg` precedes `page_10.jpg`):
+
+```powershell
+.venv\Scripts\bookmaker.exe extract path\to\scanned_pages_folder -i n -p 1-10
+.venv\Scripts\bookmaker.exe e2c path\to\scanned_pages_folder -i n -p 1-10
+```
+
+### Convert TXT to Mobile EPUB (with Page Mapping Log)
+
+Convert any draft/reviewed `.txt` file into a mobile-optimized **EPUB 3** file with smart screen-sized pagination, visible page numbers, mantra styling, and a trace log (`<name>_page_map.txt`, e.g. `Page 1 -> epub.p1-2`):
+
+```powershell
+.venv\Scripts\bookmaker.exe to-epub path\to\book_draft.txt
+.venv\Scripts\bookmaker.exe to-epub path\to\drafts_folder
+```
+*(Passing a folder naturally sorts and merges all `.txt` files inside into a single EPUB, automatically skipping `*_page_map.txt` logs.)*
+
+Customize book metadata or phone page density:
+
+```powershell
+.venv\Scripts\bookmaker.exe to-epub path\to\book_draft.txt -o mobile.epub --title "Mantra Mahayoga" --max-chars 2200 --max-lines 42
+```
+
+By default, consecutive source pages flow cleanly to fill each screen without wasted space while still tracking exact page mappings. Use `--no-flow` to force a hard page break between every source page.
+
+### Extract & Convert Pipeline (`e2c`)
+
+Extract a PDF directly into one or more tracked `.txt` draft files (automatically splitting into multiple `.txt` chunk files when a page range produces large text) and convert the entire array into a single mobile **EPUB 3** + `_page_map.txt`:
+
+```powershell
+.venv\Scripts\bookmaker.exe e2c d:\archieveorg\Mantra-Mahayoga.pdf -i n -p 4-10
+```
+
+Control chunk rollover with `--max-txt-chars` (default `40000`) or `--chunk-pages N`, and choose where intermediate drafts live with `--txt-dir`.
 
 ### Web App
 

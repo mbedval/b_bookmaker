@@ -360,13 +360,17 @@ def _build_layout_text_from_tsv(
         # Exclude likely header/footer lines from biasing the median density
         mark_lines = []
         mark_densities = []
-        for idx, (ln, dens) in enumerate(zip(lines, densities)):
+        mark_x_ranges = []
+        for ln, dens, boxes in zip(lines, densities, word_box_lists):
             in_edge = ln.y_bottom_ratio <= 0.11 or ln.y_top_ratio >= 0.89
             if strip_headers_footers and in_edge:
                 continue
             mark_lines.append(ln)
             mark_densities.append(dens)
-        mark_bold_ocr_lines(mark_lines, mark_densities)
+            x0 = min(b[0] for b in boxes)
+            x1 = max(b[2] for b in boxes)
+            mark_x_ranges.append((x0, x1))
+        mark_bold_ocr_lines(mark_lines, mark_densities, line_x_ranges=mark_x_ranges)
 
     return format_line_blocks(
         lines,

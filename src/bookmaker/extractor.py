@@ -154,10 +154,19 @@ def extract_pdf_to_text(
     cancel_event: threading.Event | None = None,
     backend_override: OCRBackend | None = None,
 ) -> ExtractionSummary:
-    """Extract a PDF page range into a UTF-8 draft .txt file with live progress."""
+    """Extract a PDF (or folder of page images) range into a UTF-8 draft .txt file."""
     pdf_path = Path(options.pdf_path).expanduser().resolve()
+    if pdf_path.is_dir():
+        from .image_sources import extract_images_to_text
+
+        return extract_images_to_text(
+            options,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+            backend_override=backend_override,
+        )
     if not pdf_path.is_file():
-        raise FileNotFoundError(f"PDF file not found: {pdf_path}")
+        raise FileNotFoundError(f"PDF file or image folder not found: {pdf_path}")
 
     languages = normalize_languages(options.languages)
     out_path = Path(options.output_path).expanduser().resolve()

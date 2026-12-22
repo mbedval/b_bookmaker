@@ -188,10 +188,20 @@ def analyze_pdf(
     backend_override: OCRBackend | None = None,
     backend_preference: OCRBackendType | str = OCRBackendType.AUTO,
 ) -> DocumentAnalysis:
-    """Analyze a PDF to determine extraction mode, language, and sample preview."""
+    """Analyze a PDF file or a folder of page images to detect mode, language, and preview."""
     path = Path(pdf_path).expanduser().resolve()
+    if path.is_dir():
+        from .image_sources import analyze_image_folder
+
+        return analyze_image_folder(
+            path,
+            max_samples=max_samples,
+            probe_ocr=probe_ocr_if_scanned,
+            backend_override=backend_override,
+            backend_preference=backend_preference,
+        )
     if not path.is_file():
-        raise FileNotFoundError(f"PDF file not found: {path}")
+        raise FileNotFoundError(f"PDF file or image folder not found: {path}")
 
     doc = fitz.open(str(path))
     warnings: list[str] = []
@@ -310,6 +320,7 @@ def analyze_pdf(
 def suggest_default_output_path(pdf_path: str | Path, start_page: int, end_page: int, total_pages: int) -> Path:
     """Suggest a sensible draft .txt filename reflecting range when partial."""
     p = Path(pdf_path).expanduser()
+    base_name = p.name if p.is_dir() else p.stem
     if start_page == 1 and end_page == total_pages:
-        return p.with_name(f"{p.stem}_draft.txt")
-    return p.with_name(f"{p.stem}_p{start_page}-{end_page}_draft.txt")
+        return p.with_name(f"{base_name}_draft.txt")
+    return p.with_name(f"{base_name}_p{start_page}-{end_page}_draft.txt")

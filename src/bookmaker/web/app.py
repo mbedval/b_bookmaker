@@ -21,6 +21,12 @@ from pydantic import BaseModel, Field
 
 from .. import __version__
 from ..analyzer import analyze_pdf, suggest_default_output_path
+from ..epub_builder import (
+    EpubBuildOptions,
+    build_epub_from_text,
+    build_epub_from_text_files,
+    list_text_files,
+)
 from ..extractor import extract_pdf_to_text
 from ..languages import normalize_languages
 from ..models import (
@@ -105,11 +111,14 @@ class JobStore:
         self.root_dir = root_dir or _default_jobs_root()
         self.uploads_dir = self.root_dir / "uploads"
         self.outputs_dir = self.root_dir / "outputs"
+        self.epub_dir = self.root_dir / "epub"
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
+        self.epub_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self.docs: dict[str, UploadedDocument] = {}
         self.jobs: dict[str, ExtractionJob] = {}
+        self.epubs: dict[str, dict[str, Any]] = {}
 
     def register_doc(self, file_path: Path, analysis: dict[str, Any]) -> UploadedDocument:
         doc_id = uuid.uuid4().hex[:12]
@@ -202,14 +211,20 @@ def create_app(data_dir: Path | None = None, backend_override=None) -> FastAPI:
             display_name = file.filename
         elif local_path and local_path.strip():
             candidate = Path(local_path.strip().strip('"')).expanduser().resolve()
-            if not candidate.is_file():
-                raise HTTPException(status_code=404, detail=f"PDF file not found: {candidate}")
-            if candidate.suffix.lower() != ".pdf":
-                raise HTTPException(status_code=400, detail="Specified local path is not a .pdf file.")
+            if not candidate.exists():
+                raise HTTPException(status_code=404, detail=f"Path not found: {candidate}")
+            if candidate.is_file() and candidate.suffix.lower() != ".pdf":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Specified local path must be a .pdf file or a folder containing page images.",
+                )
             target_path = candidate
             display_name = candidate.name
         else:
-            raise HTTPException(status_code=400, detail="Provide either a PDF upload or a local file path.")
+            raise HTTPException(
+                status_code=400,
+                detail="Provide a PDF upload, a local .pdf path, or a local image folder path.",
+            )
 
         try:
             analysis = await asyncio.to_thread(
@@ -449,6 +464,117 @@ def create_app(data_dir: Path | None = None, backend_override=None) -> FastAPI:
             path=str(job.output_path),
             media_type="text/plain; charset=utf-8",
             filename=job.output_name,
+        )
+
+    @web_app.post("/api/epub")
+    async def api_build_epub(
+        file: Optional[UploadFile] = File(default=None),
+        local_path: Optional[str] = Form(default=None),
+        job_id: Optional[str] = Form(default=None),
+        title: Optional[str] = Form(default=None),
+        author: str = Form(default="Unknown"),
+        language: Optional[str] = Form(default=None),
+        max_chars: int = Form(default=2200),
+        max_lines: int = Form(default=42),
+        flow_pages: bool = Form(default=True),
+        include_page_numbers: bool = Form(default=True),
+        highlight_mantras: bool = Form(default=True),
+    ) -> dict[str, Any]:
+        if job_id and job_id.strip():
+            job = store.get_job(job_id.strip())
+            if not job or not job.output_path.exists():
+                raise HTTPException(status_code=404, detail="Job draft text file not found.")
+            target_txts = [job.output_path]
+            base_name = Path(job.output_name).stem
+        elif file is not None and file.filename:
+            safe_name = _safe_filename(file.filename, "book.txt")
+            dest = store.uploads_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
+            with dest.open("wb") as out:
+                shutil.copyfileobj(file.file, out)
+            target_txts = [dest]
+            base_name = Path(file.filename).stem
+        elif local_path and local_path.strip():
+            candidate = Path(local_path.strip().strip('"')).expanduser().resolve()
+            if not candidate.exists():
+                raise HTTPException(status_code=404, detail=f"Path not found: {candidate}")
+            if candidate.is_dir():
+                target_txts = list_text_files(candidate)
+                if not target_txts:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"No .txt files found in folder: {candidate}",
+                    )
+                base_name = candidate.name
+            else:
+                target_txts = [candidate]
+                base_name = candidate.stem
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide a .txt file upload, a local .txt file/folder path, or a completed job_id.",
+            )
+
+        epub_id = uuid.uuid4().hex[:12]
+        epub_filename = _safe_filename(f"{base_name}.epub", "book.epub")
+        map_filename = _safe_filename(f"{base_name}_page_map.txt", "book_page_map.txt")
+        epub_out = store.epub_dir / f"{epub_id}_{epub_filename}"
+        map_out = store.epub_dir / f"{epub_id}_{map_filename}"
+
+        options = EpubBuildOptions(
+            txt_path=str(target_txts[0]),
+            output_path=str(epub_out),
+            map_log_path=str(map_out),
+            title=(title or "").strip() or base_name.replace("_", " "),
+            author=author or "Unknown",
+            language=(language or "").strip() or None,
+            max_chars_per_page=max(300, min(max_chars, 6000)),
+            max_lines_per_page=max(10, min(max_lines, 100)),
+            flow_pages=flow_pages,
+            include_page_number_footer=include_page_numbers,
+            highlight_mantras=highlight_mantras,
+        )
+
+        try:
+            result = await asyncio.to_thread(build_epub_from_text_files, target_txts, options)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Failed to build EPUB: {exc}")
+
+        payload = result.to_dict()
+        payload["epub_id"] = epub_id
+        payload["epub_name"] = epub_filename
+        payload["map_name"] = map_filename
+        with store._lock:
+            store.epubs[epub_id] = {
+                "epub_path": epub_out,
+                "map_path": map_out,
+                "epub_name": epub_filename,
+                "map_name": map_filename,
+                "meta": payload,
+            }
+        return payload
+
+    @web_app.get("/api/epub/{epub_id}/download")
+    async def api_download_epub(epub_id: str):
+        with store._lock:
+            entry = store.epubs.get(epub_id)
+        if not entry or not entry["epub_path"].exists():
+            raise HTTPException(status_code=404, detail="EPUB file not found.")
+        return FileResponse(
+            path=str(entry["epub_path"]),
+            media_type="application/epub+zip",
+            filename=entry["epub_name"],
+        )
+
+    @web_app.get("/api/epub/{epub_id}/map")
+    async def api_download_epub_map(epub_id: str):
+        with store._lock:
+            entry = store.epubs.get(epub_id)
+        if not entry or not entry["map_path"].exists():
+            raise HTTPException(status_code=404, detail="Page mapping log not found.")
+        return FileResponse(
+            path=str(entry["map_path"]),
+            media_type="text/plain; charset=utf-8",
+            filename=entry["map_name"],
         )
 
     if STATIC_DIR.is_dir():
