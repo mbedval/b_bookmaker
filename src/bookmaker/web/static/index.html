@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>b_bookmaker — PDF Book Text Retriever</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">अ</div>
+      <div>
+        <h1>b_bookmaker</h1>
+        <p class="subtitle">Direct &amp; OCR Book Retrieval · English · हिन्दी · संस्कृत · IAST</p>
+      </div>
+    </div>
+    <div id="engine-status-pill" class="status-pill checking" title="OCR engine readiness">
+      Checking OCR engines…
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Step indicator -->
+    <nav class="stepper" aria-label="Workflow steps">
+      <div class="step active" data-step="1"><span class="step-num">1</span> Select PDF</div>
+      <div class="step-line"></div>
+      <div class="step" data-step="2"><span class="step-num">2</span> Confirm Settings</div>
+      <div class="step-line"></div>
+      <div class="step" data-step="3"><span class="step-num">3</span> Extract &amp; Progress</div>
+      <div class="step-line"></div>
+      <div class="step" data-step="4"><span class="step-num">4</span> Review Draft</div>
+    </nav>
+
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <!-- STEP 1: Select & Analyze PDF -->
+    <section id="step-1" class="card">
+      <div class="card-head">
+        <h2>1. Choose a Book PDF</h2>
+        <p>We’ll inspect a sample of pages first to detect direct text vs. scanned images and guess the script/language.</p>
+      </div>
+
+      <div id="dropzone" class="dropzone" tabindex="0">
+        <input id="file-input" type="file" accept=".pdf,application/pdf" hidden />
+        <div class="drop-icon">📄</div>
+        <div class="drop-title">Drop your PDF here, or <button type="button" id="browse-btn" class="link-btn">browse files</button></div>
+        <div id="selected-file-label" class="drop-sub">Supports digital text PDFs, scanned image PDFs, and hybrid books</div>
+      </div>
+
+      <div class="divider"><span>OR USE A LOCAL FILE PATH (FAST FOR LARGE BOOKS)</span></div>
+
+      <div class="inline-field">
+        <input id="local-path-input" type="text" placeholder="e.g. D:\Books\BhagavadGita_Scan.pdf" />
+        <label class="checkbox-inline" title="When no direct text is found, run a quick low-DPI OCR probe on 1–2 pages to detect language">
+          <input id="probe-ocr-check" type="checkbox" checked />
+          Quick OCR probe
+        </label>
+      </div>
+
+      <div class="card-actions">
+        <button id="analyze-btn" class="btn btn-primary">
+          <span class="btn-label">Analyze PDF</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- STEP 2: Analysis Summary & Confirmation -->
+    <section id="step-2" class="card hidden">
+      <div class="card-head row-between">
+        <div>
+          <h2>2. Confirm Language &amp; Page Range</h2>
+          <p id="analysis-filename" class="mono-dim"></p>
+        </div>
+        <button id="back-to-1-btn" class="btn btn-ghost">← Change PDF</button>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-box">
+          <div class="metric-label">Document Type</div>
+          <div class="metric-val"><span id="badge-doctype" class="badge">—</span></div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Total Pages</div>
+          <div id="metric-pages" class="metric-val">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Detected Language</div>
+          <div id="metric-lang" class="metric-val">—</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">Detection Confidence</div>
+          <div id="metric-conf" class="metric-val">—</div>
+        </div>
+      </div>
+
+      <div id="analysis-warnings" class="warnings-box hidden"></div>
+
+      <div class="preview-box">
+        <div class="preview-head">
+          <span>Sample Text Preview</span>
+          <span id="rationale-text" class="dim-small"></span>
+        </div>
+        <div id="sample-snippet" class="snippet-text">(No sample text extracted)</div>
+      </div>
+
+      <div class="config-grid">
+        <div class="field-group full">
+          <label>Confirm Transcription Language(s) <span class="hint">Select one or more for bilingual/commentary books</span></label>
+          <div id="language-chips" class="chip-grid">
+            <button type="button" class="lang-chip" data-lang="eng">
+              <strong>English</strong><span>EN · Latin</span>
+            </button>
+            <button type="button" class="lang-chip" data-lang="hin">
+              <strong>Hindi</strong><span>हिन्दी · Devanagari</span>
+            </button>
+            <button type="button" class="lang-chip" data-lang="san">
+              <strong>Sanskrit</strong><span>संस्कृतम् · Devanagari</span>
+            </button>
+            <button type="button" class="lang-chip" data-lang="san_iast">
+              <strong>Sanskrit (IAST)</strong><span>ā ī ū ṛ ṃ ḥ ṭ ḍ ṇ ś ṣ</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="start-page">Start Page</label>
+          <input id="start-page" type="number" min="1" value="1" />
+        </div>
+        <div class="field-group">
+          <label for="end-page">End Page</label>
+          <input id="end-page" type="number" min="1" value="1" />
+        </div>
+        <div class="field-group full">
+          <div class="range-presets">
+            <span class="hint">Quick ranges:</span>
+            <button type="button" class="preset-btn" data-preset="10">First 10</button>
+            <button type="button" class="preset-btn" data-preset="25">First 25</button>
+            <button type="button" class="preset-btn" data-preset="50">First 50</button>
+            <button type="button" class="preset-btn" data-preset="all">All Pages</button>
+            <span id="range-count-label" class="range-summary"></span>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="mode-select">Extraction Mode</label>
+          <select id="mode-select">
+            <option value="auto">Auto (Direct where available, OCR if scanned)</option>
+            <option value="direct">Direct Text Only (Fast, no OCR)</option>
+            <option value="ocr">Force OCR on Every Page</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="backend-select">OCR Engine</label>
+          <select id="backend-select">
+            <option value="auto">Auto (Best Available)</option>
+            <option value="tesseract">Tesseract OCR</option>
+            <option value="easyocr">EasyOCR (Fallback)</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="dpi-select">OCR Render Quality (DPI)</label>
+          <select id="dpi-select">
+            <option value="200">200 DPI (Faster)</option>
+            <option value="300" selected>300 DPI (Recommended for books)</option>
+            <option value="400">400 DPI (High detail / small diacritics)</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="output-name">Output Draft Filename</label>
+          <input id="output-name" type="text" placeholder="book_draft.txt" />
+        </div>
+
+        <div class="field-group full options-row">
+          <label class="checkbox-inline"><input id="opt-markers" type="checkbox" checked /> Include page boundary markers (<code>=== Page N ===</code>)</label>
+          <label class="checkbox-inline"><input id="opt-header" type="checkbox" /> Include header, footer &amp; page numbers</label>
+          <label class="checkbox-inline"><input id="opt-bold" type="checkbox" checked /> Add extra blank lines around bold text / mantras</label>
+          <label class="checkbox-inline"><input id="opt-preprocess" type="checkbox" checked /> Enhance scan contrast for OCR</label>
+        </div>
+      </div>
+
+      <details class="sample-details">
+        <summary>Inspect sampled page breakdown</summary>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Page</th><th>Chars</th><th>Image Area</th><th>Method</th><th>Notes</th></tr>
+            </thead>
+            <tbody id="sample-table-body"></tbody>
+          </table>
+        </div>
+      </details>
+
+      <div class="card-actions">
+        <button id="start-btn" class="btn btn-primary btn-lg">Start Extraction</button>
+      </div>
+    </section>
+
+    <!-- STEP 3: Live Progress -->
+    <section id="step-3" class="card hidden">
+      <div class="card-head row-between">
+        <div>
+          <h2 id="progress-title">3. Extracting Draft Text…</h2>
+          <p id="progress-subtitle" class="mono-dim"></p>
+        </div>
+        <button id="cancel-btn" class="btn btn-danger">Stop &amp; Save Partial</button>
+      </div>
+
+      <div class="progress-hero">
+        <div class="progress-top">
+          <span id="progress-percent" class="progress-pct">0%</span>
+          <span id="progress-pages" class="progress-pages">0 / 0 pages</span>
+        </div>
+        <div class="progress-track">
+          <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="progress-status" class="progress-status">Preparing extraction…</div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card"><span class="stat-label">Elapsed</span><span id="stat-elapsed" class="stat-val">0.0s</span></div>
+        <div class="stat-card"><span class="stat-label">ETA Remaining</span><span id="stat-eta" class="stat-val">—</span></div>
+        <div class="stat-card"><span class="stat-label">Speed</span><span id="stat-speed" class="stat-val">—</span></div>
+        <div class="stat-card"><span class="stat-label">Words Extracted</span><span id="stat-words" class="stat-val">0</span></div>
+        <div class="stat-card"><span class="stat-label">Direct / OCR</span><span id="stat-split" class="stat-val">0 / 0</span></div>
+        <div class="stat-card"><span class="stat-label">Avg OCR Conf.</span><span id="stat-ocr-conf" class="stat-val">—</span></div>
+      </div>
+
+      <div class="log-box">
+        <div class="log-head">Live Activity Log</div>
+        <div id="activity-log" class="log-body"></div>
+      </div>
+    </section>
+
+    <!-- STEP 4: Review & Edit Draft -->
+    <section id="step-4" class="card hidden">
+      <div class="card-head row-between">
+        <div>
+          <h2 id="done-title">4. Draft Ready for Proofreading</h2>
+          <p id="done-summary" class="dim-small"></p>
+        </div>
+        <div class="btn-group">
+          <button id="next-range-btn" class="btn btn-secondary hidden">Extract Next Range →</button>
+          <button id="new-pdf-btn" class="btn btn-ghost">New PDF</button>
+        </div>
+      </div>
+
+      <div id="done-warnings" class="warnings-box hidden"></div>
+
+      <div class="editor-toolbar">
+        <span id="editor-filename" class="mono-dim"></span>
+        <div class="btn-group">
+          <span id="editor-stats" class="dim-small"></span>
+          <button id="save-edits-btn" class="btn btn-secondary">Save Edits</button>
+          <a id="download-link" class="btn btn-primary" href="#" download>Download .txt</a>
+        </div>
+      </div>
+
+      <textarea id="draft-editor" class="draft-editor" spellcheck="false" placeholder="Extracted text will appear here…"></textarea>
+    </section>
+
+    <!-- OCR setup panel (shown only when helpful) -->
+    <section id="setup-card" class="card subtle-card hidden">
+      <h3>OCR Engine Setup</h3>
+      <p>Direct-text PDFs work right now with zero setup. To transcribe <strong>scanned image PDFs</strong> (especially Hindi, Sanskrit, and IAST), install Tesseract OCR and download the language packs:</p>
+      <pre class="code-block">winget install UB-Mannheim.TesseractOCR
+bookmaker setup-tessdata</pre>
+      <p class="dim-small" id="setup-details"></p>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
